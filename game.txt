@@ -1,0 +1,789 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Play, RotateCcw, Volume2, VolumeX, Trophy, Zap } from 'lucide-react';
+
+export default function Game() {
+  const canvasRef = useRef(null);
+  const gameLoopRef = useRef(null);
+  const [gameState, setGameState] = useState('menu'); // menu, playing, dead
+  const [score, setScore] = useState(0);
+  const [highScore, setHighScore] = useState(() => {
+    return parseInt(localStorage.getItem('geometryHighScore') || '0');
+  });
+  const [currentLevel, setCurrentLevel] = useState(1);
+  const [muted, setMuted] = useState(false);
+
+  // Game state refs (for performance)
+  const gameRef = useRef({
+    player: {
+      x: 100,
+      y: 0,
+      width: 40,
+      height: 40,
+      velocityY: 0,
+      isJumping: false,
+      rotation: 0,
+      trail: [],
+      mode: 'cube', // cube, wave, ship, ball
+      isHoldingJump: false
+    },
+    obstacles: [],
+    particles: [],
+    camera: { x: 0 },
+    speed: 5,
+    score: 0,
+    groundY: 0
+  });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    
+    // Set canvas size
+    const resizeCanvas = () => {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      gameRef.current.groundY = canvas.height - 100;
+      gameRef.current.player.y = gameRef.current.groundY - gameRef.current.player.height;
+    };
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    // Generate initial obstacles
+    const generateObstacles = () => {
+      const obstacles = [];
+      const types = ['spike', 'block', 'platform', 'gap', 'portal'];
+      
+      for (let i = 0; i < 50; i++) {
+        const x = 800 + i * 300;
+        
+        // Add portals every 10 obstacles
+        if (i > 0 && i % 10 === 0) {
+          const portalTypes = ['wave', 'cube', 'ship'];
+          obstacles.push({
+            type: 'portal',
+            portalType: portalTypes[Math.floor(Math.random() * portalTypes.length)],
+            x: x,
+            y: gameRef.current.groundY - 100,
+            width: 60,
+            height: 100
+          });
+          continue;
+        }
+        
+        const type = types[Math.floor(Math.random() * (types.length - 1))]; // Exclude portal from random
+        
+        if (type === 'spike') {
+          obstacles.push({
+            type: 'spike',
+            x: x,
+            y: gameRef.current.groundY - 30,
+            width: 30,
+            height: 30
+          });
+        } else if (type === 'block') {
+          const height = 40 + Math.random() * 60;
+          obstacles.push({
+            type: 'block',
+            x: x,
+            y: gameRef.current.groundY - height,
+            width: 40,
+            height: height
+          });
+        } else if (type === 'platform') {
+          const y = gameRef.current.groundY - 150 - Math.random() * 100;
+          obstacles.push({
+            type: 'platform',
+            x: x,
+            y: y,
+            width: 100,
+            height: 20
+          });
+        } else if (type === 'gap') {
+          obstacles.push({
+            type: 'gap',
+            x: x,
+            y: gameRef.current.groundY,
+            width: 100,
+            height: 100
+          });
+        }
+      }
+      
+      return obstacles;
+    };
+
+    // Create particle effect
+    const createParticles = (x, y, color) => {
+      const particles = [];
+      for (let i = 0; i < 20; i++) {
+        particles.push({
+          x,
+          y,
+          velocityX: (Math.random() - 0.5) * 10,
+          velocityY: (Math.random() - 0.5) * 10,
+          size: Math.random() * 4 + 2,
+          color,
+          life: 1
+        });
+      }
+      return particles;
+    };
+
+    // Game loop
+    const gameLoop = () => {
+      if (gameState !== 'playing') return;
+
+      const game = gameRef.current;
+      const player = game.player;
+
+      // Clear canvas
+      ctx.fillStyle = '#0a0a0f';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Draw grid background
+      ctx.strokeStyle = '#1a1a2e';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < canvas.width; i += 50) {
+        ctx.beginPath();
+        ctx.moveTo(i - (game.camera.x % 50), 0);
+        ctx.lineTo(i - (game.camera.x % 50), canvas.height);
+        ctx.stroke();
+      }
+
+      // Update camera
+      game.camera.x += game.speed;
+
+      // Update player physics based on mode
+      if (player.mode === 'cube') {
+        // Cube mode - normal gravity
+        player.velocityY += 0.8; // Gravity
+        player.y += player.velocityY;
+
+        // Ground collision
+        if (player.y >= game.groundY - player.height) {
+          player.y = game.groundY - player.height;
+          player.velocityY = 0;
+          player.isJumping = false;
+        }
+
+        // Update rotation
+        player.rotation += game.speed * 0.1;
+      } else if (player.mode === 'wave') {
+        // Wave mode - fly up when holding, fall when not
+        if (player.isHoldingJump) {
+          player.velocityY = -6; // Fly up
+        } else {
+          player.velocityY = 6; // Fall down
+        }
+        player.y += player.velocityY;
+
+        // Keep wave within bounds
+        if (player.y < 50) {
+          player.y = 50;
+          player.velocityY = 0;
+        }
+        if (player.y >= game.groundY - player.height) {
+          player.y = game.groundY - player.height;
+          player.velocityY = 0;
+        }
+
+        // Wave rotation (subtle)
+        player.rotation = Math.sin(Date.now() / 100) * 10;
+      } else if (player.mode === 'ship') {
+        // Ship mode - smoother flying
+        if (player.isHoldingJump) {
+          player.velocityY -= 0.5; // Accelerate up
+        } else {
+          player.velocityY += 0.5; // Accelerate down
+        }
+        player.velocityY = Math.max(-8, Math.min(8, player.velocityY)); // Clamp velocity
+        player.y += player.velocityY;
+
+        // Keep ship within bounds
+        if (player.y < 50) {
+          player.y = 50;
+          player.velocityY = 0;
+        }
+        if (player.y >= game.groundY - player.height) {
+          player.y = game.groundY - player.height;
+          player.velocityY = 0;
+        }
+
+        // Ship rotation based on velocity
+        player.rotation = player.velocityY * 3;
+      }
+
+      // Add trail
+      player.trail.push({ x: player.x, y: player.y, alpha: 0.5 });
+      if (player.trail.length > 10) player.trail.shift();
+
+      // Check obstacle collision
+      let isDead = false;
+      for (const obstacle of game.obstacles) {
+        const relativeX = obstacle.x - game.camera.x;
+        
+        // Portal collision - change mode
+        if (obstacle.type === 'portal') {
+          if (
+            player.x < relativeX + obstacle.width &&
+            player.x + player.width > relativeX &&
+            player.y < obstacle.y + obstacle.height &&
+            player.y + player.height > obstacle.y
+          ) {
+            if (player.mode !== obstacle.portalType) {
+              player.mode = obstacle.portalType;
+              game.particles.push(...createParticles(player.x, player.y, '#00ffff'));
+            }
+          }
+        }
+        
+        // Check collision
+        if (
+          player.x < relativeX + obstacle.width &&
+          player.x + player.width > relativeX &&
+          player.y < obstacle.y + obstacle.height &&
+          player.y + player.height > obstacle.y
+        ) {
+          if (obstacle.type !== 'platform' && obstacle.type !== 'portal') {
+            isDead = true;
+            game.particles.push(...createParticles(player.x, player.y, '#00ff88'));
+          }
+        }
+
+        // Platform landing (only for cube mode)
+        if (obstacle.type === 'platform' && player.mode === 'cube') {
+          if (
+            player.x + player.width > relativeX &&
+            player.x < relativeX + obstacle.width &&
+            player.y + player.height >= obstacle.y &&
+            player.y + player.height <= obstacle.y + 20 &&
+            player.velocityY > 0
+          ) {
+            player.y = obstacle.y - player.height;
+            player.velocityY = 0;
+            player.isJumping = false;
+          }
+        }
+
+        // Gap collision (falling) - only for cube mode on ground
+        if (obstacle.type === 'gap' && player.mode === 'cube') {
+          if (
+            player.x + player.width > relativeX &&
+            player.x < relativeX + obstacle.width &&
+            player.y >= game.groundY - player.height
+          ) {
+            isDead = true;
+            game.particles.push(...createParticles(player.x, player.y, '#ff0055'));
+          }
+        }
+      }
+
+      if (isDead) {
+        setGameState('dead');
+        if (game.score > highScore) {
+          setHighScore(game.score);
+          localStorage.setItem('geometryHighScore', game.score.toString());
+        }
+        return;
+      }
+
+      // Draw ground
+      const gradient = ctx.createLinearGradient(0, game.groundY, 0, canvas.height);
+      gradient.addColorStop(0, '#00ff88');
+      gradient.addColorStop(1, '#00aa55');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, game.groundY, canvas.width, canvas.height - game.groundY);
+
+      // Draw ground line
+      ctx.strokeStyle = '#00ff88';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, game.groundY);
+      ctx.lineTo(canvas.width, game.groundY);
+      ctx.stroke();
+
+      // Draw obstacles
+      for (const obstacle of game.obstacles) {
+        const x = obstacle.x - game.camera.x;
+        
+        if (x > -200 && x < canvas.width + 200) {
+          if (obstacle.type === 'portal') {
+            // Draw portal with animation
+            const portalColors = {
+              wave: { base: '#00ffff', glow: '#0088ff' },
+              cube: { base: '#00ff88', glow: '#00aa55' },
+              ship: { base: '#ff00ff', glow: '#aa00aa' }
+            };
+            const colors = portalColors[obstacle.portalType] || portalColors.cube;
+            
+            // Portal frame
+            ctx.strokeStyle = colors.base;
+            ctx.lineWidth = 4;
+            ctx.shadowBlur = 25;
+            ctx.shadowColor = colors.glow;
+            ctx.strokeRect(x + 10, obstacle.y, obstacle.width - 20, obstacle.height);
+            
+            // Portal inner glow (animated)
+            const pulse = Math.sin(Date.now() / 200) * 0.3 + 0.7;
+            ctx.fillStyle = colors.base.replace(')', `, ${pulse * 0.2})`).replace('rgb', 'rgba');
+            ctx.fillRect(x + 10, obstacle.y, obstacle.width - 20, obstacle.height);
+            
+            // Portal icon
+            ctx.shadowBlur = 15;
+            ctx.fillStyle = colors.base;
+            ctx.font = 'bold 36px Arial';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            const icon = obstacle.portalType === 'wave' ? '〰' : obstacle.portalType === 'ship' ? '✈' : '■';
+            ctx.fillText(icon, x + obstacle.width / 2, obstacle.y + obstacle.height / 2);
+            ctx.shadowBlur = 0;
+            
+          } else if (obstacle.type === 'spike') {
+            // Draw spike
+            ctx.fillStyle = '#ff0055';
+            ctx.shadowBlur = 20;
+            ctx.shadowColor = '#ff0055';
+            ctx.beginPath();
+            ctx.moveTo(x + obstacle.width / 2, obstacle.y);
+            ctx.lineTo(x + obstacle.width, obstacle.y + obstacle.height);
+            ctx.lineTo(x, obstacle.y + obstacle.height);
+            ctx.closePath();
+            ctx.fill();
+            ctx.shadowBlur = 0;
+          } else if (obstacle.type === 'block') {
+            // Draw block
+            ctx.fillStyle = '#ff0055';
+            ctx.shadowBlur = 20;
+            ctx.shadowColor = '#ff0055';
+            ctx.fillRect(x, obstacle.y, obstacle.width, obstacle.height);
+            ctx.shadowBlur = 0;
+            
+            // Border
+            ctx.strokeStyle = '#ff3377';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x, obstacle.y, obstacle.width, obstacle.height);
+          } else if (obstacle.type === 'platform') {
+            // Draw platform
+            ctx.fillStyle = '#ffaa00';
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = '#ffaa00';
+            ctx.fillRect(x, obstacle.y, obstacle.width, obstacle.height);
+            ctx.shadowBlur = 0;
+          } else if (obstacle.type === 'gap') {
+            // Draw gap indicator
+            ctx.fillStyle = '#330022';
+            ctx.fillRect(x, obstacle.y, obstacle.width, obstacle.height);
+          }
+        }
+      }
+
+      // Draw player trail
+      player.trail.forEach((point, index) => {
+        const alpha = (index / player.trail.length) * 0.3;
+        const color = player.mode === 'wave' ? 'rgba(0, 255, 255, ' : player.mode === 'ship' ? 'rgba(255, 0, 255, ' : 'rgba(0, 255, 136, ';
+        ctx.fillStyle = color + alpha + ')';
+        if (player.mode === 'wave') {
+          ctx.fillRect(point.x - game.camera.x + player.x, point.y, player.width, player.height / 2);
+        } else {
+          ctx.fillRect(point.x - game.camera.x + player.x, point.y, player.width, player.height);
+        }
+      });
+
+      // Draw player based on mode
+      ctx.save();
+      ctx.translate(player.x + player.width / 2, player.y + player.height / 2);
+      ctx.rotate((player.rotation * Math.PI) / 180);
+      
+      if (player.mode === 'cube') {
+        // Glow effect
+        ctx.shadowBlur = 30;
+        ctx.shadowColor = '#00ff88';
+        
+        // Player cube
+        ctx.fillStyle = '#00ff88';
+        ctx.fillRect(-player.width / 2, -player.height / 2, player.width, player.height);
+        
+        // Inner detail
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-player.width / 2 + 5, -player.height / 2 + 5, player.width - 10, player.height - 10);
+        
+      } else if (player.mode === 'wave') {
+        // Wave mode - sine wave shape
+        ctx.shadowBlur = 30;
+        ctx.shadowColor = '#00ffff';
+        
+        ctx.fillStyle = '#00ffff';
+        ctx.beginPath();
+        ctx.moveTo(-player.width / 2, 0);
+        
+        // Draw wave shape
+        for (let i = 0; i <= player.width; i += 5) {
+          const x = -player.width / 2 + i;
+          const y = Math.sin((i / player.width) * Math.PI * 2 + Date.now() / 100) * 8;
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(player.width / 2, player.height / 4);
+        ctx.lineTo(player.width / 2, -player.height / 4);
+        ctx.closePath();
+        ctx.fill();
+        
+        // Wave detail
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i <= player.width; i += 3) {
+          const x = -player.width / 2 + i;
+          const y = Math.sin((i / player.width) * Math.PI * 2 + Date.now() / 100) * 8;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        
+      } else if (player.mode === 'ship') {
+        // Ship mode - triangle/arrow shape
+        ctx.shadowBlur = 30;
+        ctx.shadowColor = '#ff00ff';
+        
+        ctx.fillStyle = '#ff00ff';
+        ctx.beginPath();
+        ctx.moveTo(player.width / 2, 0); // Tip
+        ctx.lineTo(-player.width / 2, -player.height / 2); // Top back
+        ctx.lineTo(-player.width / 4, 0); // Middle back
+        ctx.lineTo(-player.width / 2, player.height / 2); // Bottom back
+        ctx.closePath();
+        ctx.fill();
+        
+        // Ship detail
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(player.width / 2, 0);
+        ctx.lineTo(-player.width / 2, -player.height / 2);
+        ctx.lineTo(-player.width / 4, 0);
+        ctx.lineTo(-player.width / 2, player.height / 2);
+        ctx.closePath();
+        ctx.stroke();
+      }
+      
+      ctx.restore();
+      ctx.shadowBlur = 0;
+
+      // Update and draw particles
+      game.particles = game.particles.filter(particle => {
+        particle.x += particle.velocityX;
+        particle.y += particle.velocityY;
+        particle.velocityY += 0.5;
+        particle.life -= 0.02;
+
+        if (particle.life > 0) {
+          ctx.fillStyle = particle.color.replace(')', `, ${particle.life})`).replace('rgb', 'rgba');
+          ctx.fillRect(particle.x - game.camera.x + player.x, particle.y, particle.size, particle.size);
+          return true;
+        }
+        return false;
+      });
+
+      // Update score
+      game.score = Math.floor(game.camera.x / 10);
+      setScore(game.score);
+
+      // Increase difficulty
+      if (game.score > 0 && game.score % 500 === 0) {
+        game.speed = Math.min(game.speed + 0.1, 12);
+      }
+
+      gameLoopRef.current = requestAnimationFrame(gameLoop);
+    };
+
+    // Input handlers
+    const handleJumpStart = () => {
+      if (gameState !== 'playing') return;
+      
+      const player = gameRef.current.player;
+      
+      if (player.mode === 'cube') {
+        // Cube - single jump
+        if (!player.isJumping) {
+          player.velocityY = -15;
+          player.isJumping = true;
+        }
+      } else {
+        // Wave/Ship - hold to fly
+        player.isHoldingJump = true;
+      }
+    };
+
+    const handleJumpEnd = () => {
+      if (gameState !== 'playing') return;
+      gameRef.current.player.isHoldingJump = false;
+    };
+
+    const handleKeyDown = (e) => {
+      if (e.code === 'Space' || e.code === 'ArrowUp') {
+        e.preventDefault();
+        handleJumpStart();
+      }
+    };
+
+    const handleKeyUp = (e) => {
+      if (e.code === 'Space' || e.code === 'ArrowUp') {
+        e.preventDefault();
+        handleJumpEnd();
+      }
+    };
+
+    const handleMouseDown = () => {
+      handleJumpStart();
+    };
+
+    const handleMouseUp = () => {
+      handleJumpEnd();
+    };
+
+    canvas.addEventListener('mousedown', handleMouseDown);
+    canvas.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
+    // Start game loop if playing
+    if (gameState === 'playing') {
+      gameLoop();
+    }
+
+    return () => {
+      window.removeEventListener('resize', resizeCanvas);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      canvas.removeEventListener('mousedown', handleMouseDown);
+      canvas.removeEventListener('mouseup', handleMouseUp);
+      if (gameLoopRef.current) {
+        cancelAnimationFrame(gameLoopRef.current);
+      }
+    };
+  }, [gameState, highScore]);
+
+  const startGame = () => {
+    // Reset game state
+    const canvas = canvasRef.current;
+    gameRef.current = {
+      player: {
+        x: 100,
+        y: canvas.height - 140,
+        width: 40,
+        height: 40,
+        velocityY: 0,
+        isJumping: false,
+        rotation: 0,
+        trail: [],
+        mode: 'cube',
+        isHoldingJump: false
+      },
+      obstacles: [],
+      particles: [],
+      camera: { x: 0 },
+      speed: 5,
+      score: 0,
+      groundY: canvas.height - 100
+    };
+
+    // Generate obstacles
+    const obstacles = [];
+    const types = ['spike', 'block', 'platform', 'gap', 'portal'];
+    
+    for (let i = 0; i < 100; i++) {
+      const x = 800 + i * 300;
+      
+      // Add portals every 10 obstacles
+      if (i > 0 && i % 10 === 0) {
+        const portalTypes = ['wave', 'cube', 'ship'];
+        obstacles.push({
+          type: 'portal',
+          portalType: portalTypes[Math.floor(Math.random() * portalTypes.length)],
+          x: x,
+          y: gameRef.current.groundY - 100,
+          width: 60,
+          height: 100
+        });
+        continue;
+      }
+      
+      const type = types[Math.floor(Math.random() * (types.length - 1))];
+      
+      if (type === 'spike') {
+        obstacles.push({
+          type: 'spike',
+          x: x,
+          y: gameRef.current.groundY - 30,
+          width: 30,
+          height: 30
+        });
+      } else if (type === 'block') {
+        const height = 40 + Math.random() * 60;
+        obstacles.push({
+          type: 'block',
+          x: x,
+          y: gameRef.current.groundY - height,
+          width: 40,
+          height: height
+        });
+      } else if (type === 'platform') {
+        const y = gameRef.current.groundY - 150 - Math.random() * 100;
+        obstacles.push({
+          type: 'platform',
+          x: x,
+          y: y,
+          width: 100,
+          height: 20
+        });
+      } else if (type === 'gap') {
+        obstacles.push({
+          type: 'gap',
+          x: x,
+          y: gameRef.current.groundY,
+          width: 100,
+          height: 100
+        });
+      }
+    }
+
+    gameRef.current.obstacles = obstacles;
+    setScore(0);
+    setGameState('playing');
+  };
+
+  return (
+    <div className="relative w-full h-screen overflow-hidden bg-[#0a0a0f]">
+      <canvas
+        ref={canvasRef}
+        className="absolute inset-0"
+      />
+
+      {/* HUD */}
+      {gameState === 'playing' && (
+        <div className="absolute top-0 left-0 right-0 p-6 flex justify-between items-start pointer-events-none">
+          <div className="space-y-2">
+            <div className="bg-black/50 backdrop-blur-sm px-6 py-3 rounded-full border border-[#00ff88]/30">
+              <p className="text-[#00ff88] font-bold text-2xl font-mono">
+                {score}
+              </p>
+            </div>
+            <div className="bg-black/50 backdrop-blur-sm px-4 py-2 rounded-full border border-yellow-500/30 flex items-center gap-2">
+              <Trophy className="w-4 h-4 text-yellow-500" />
+              <p className="text-yellow-500 font-bold text-sm font-mono">
+                {highScore}
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={() => setMuted(!muted)}
+            className="pointer-events-auto bg-black/50 backdrop-blur-sm p-3 rounded-full border border-white/20 hover:border-white/40 transition-all"
+          >
+            {muted ? (
+              <VolumeX className="w-5 h-5 text-white" />
+            ) : (
+              <Volume2 className="w-5 h-5 text-white" />
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Menu */}
+      {gameState === 'menu' && (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <div className="text-center space-y-8 px-6">
+            <div className="space-y-4">
+              <div className="flex items-center justify-center gap-3">
+                <Zap className="w-12 h-12 text-[#00ff88] animate-pulse" />
+                <h1 className="text-7xl font-black text-white tracking-tight">
+                  GEOMETRY
+                  <span className="block text-[#00ff88]">DASH</span>
+                </h1>
+              </div>
+              <p className="text-gray-400 text-lg">
+                Jump to avoid obstacles. Click or press SPACE to jump!
+              </p>
+            </div>
+
+            {highScore > 0 && (
+              <div className="bg-yellow-500/10 backdrop-blur-sm px-6 py-4 rounded-2xl border border-yellow-500/30 inline-block">
+                <div className="flex items-center gap-3">
+                  <Trophy className="w-6 h-6 text-yellow-500" />
+                  <div className="text-left">
+                    <p className="text-yellow-500/70 text-sm font-medium">High Score</p>
+                    <p className="text-yellow-500 text-3xl font-bold font-mono">{highScore}</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <Button
+              onClick={startGame}
+              size="lg"
+              className="bg-[#00ff88] hover:bg-[#00dd77] text-black font-bold text-xl px-12 py-8 rounded-full shadow-lg shadow-[#00ff88]/50 transition-all hover:scale-105"
+            >
+              <Play className="w-6 h-6 mr-2" fill="currentColor" />
+              START GAME
+            </Button>
+
+            <div className="flex gap-4 justify-center pt-4">
+              <div className="bg-white/5 backdrop-blur-sm px-4 py-2 rounded-lg border border-white/10">
+                <p className="text-white/60 text-sm">🖱️ Hold Click to Fly</p>
+              </div>
+              <div className="bg-white/5 backdrop-blur-sm px-4 py-2 rounded-lg border border-white/10">
+                <p className="text-white/60 text-sm">⌨️ Hold Space to Fly</p>
+              </div>
+            </div>
+            <p className="text-white/40 text-sm">Go through portals to change forms!</p>
+          </div>
+        </div>
+      )}
+
+      {/* Death Screen */}
+      {gameState === 'dead' && (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+          <div className="text-center space-y-6 px-6">
+            <div className="space-y-2">
+              <h2 className="text-6xl font-black text-[#ff0055]">GAME OVER</h2>
+              <p className="text-gray-400 text-lg">You crashed!</p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="bg-[#00ff88]/10 backdrop-blur-sm px-6 py-4 rounded-2xl border border-[#00ff88]/30">
+                <p className="text-[#00ff88]/70 text-sm font-medium mb-1">Score</p>
+                <p className="text-[#00ff88] text-4xl font-bold font-mono">{score}</p>
+              </div>
+              <div className="bg-yellow-500/10 backdrop-blur-sm px-6 py-4 rounded-2xl border border-yellow-500/30">
+                <p className="text-yellow-500/70 text-sm font-medium mb-1">Best</p>
+                <p className="text-yellow-500 text-4xl font-bold font-mono">{highScore}</p>
+              </div>
+            </div>
+
+            <div className="flex gap-4 justify-center">
+              <Button
+                onClick={startGame}
+                size="lg"
+                className="bg-[#00ff88] hover:bg-[#00dd77] text-black font-bold text-lg px-8 py-6 rounded-full shadow-lg shadow-[#00ff88]/50"
+              >
+                <RotateCcw className="w-5 h-5 mr-2" />
+                TRY AGAIN
+              </Button>
+              <Button
+                onClick={() => setGameState('menu')}
+                size="lg"
+                variant="outline"
+                className="border-white/20 text-white font-bold text-lg px-8 py-6 rounded-full hover:bg-white/10"
+              >
+                MENU
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
